@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Arch Hero Demo</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0d1b2a; overflow: hidden; touch-action: none; font-family: system-ui, sans-serif; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Logical resolution; scaled to fit the screen.
+  const W = 480, H = 800;
+  let scale = 1;
+  function resize() {
+    canvas.width = W;
+    canvas.height = H;
+    scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+    canvas.style.width = W * scale + 'px';
+    canvas.style.height = H * scale + 'px';
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const GROUND = 680;
+  const GRAVITY = 0.6;
+  const JUMP_V = -14;
+
+  const hero = { x: 90, y: GROUND, w: 36, h: 52, vy: 0, onGround: true, runT: 0 };
+  let obstacles = [];
+  let coins = [];
+  let particles = [];
+  let score = 0;
+  let best = Number(localStorage.getItem('archHeroBest') || 0);
+  let speed = 5;
+  let spawnTimer = 0;
+  let state = 'title'; // title | play | over
+  let frame = 0;
+
+  function reset() {
+    hero.y = GROUND; hero.vy = 0; hero.onGround = true;
+    obstacles = []; coins = []; particles = [];
+    score = 0; speed = 5; spawnTimer = 0;
+    state = 'play';
+  }
+
+  function jump() {
+    if (state === 'title' || state === 'over') { reset(); return; }
+    if (hero.onGround) {
+      hero.vy = JUMP_V;
+      hero.onGround = false;
+      burst(hero.x + hero.w / 2, hero.y, '#ffd166', 8);
+    }
+  }
+
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 6,
+        vy: (Math.random() - 1) * 4,
+        life: 25 + Math.random() * 15,
+        color
+      });
+    }
+  }
+
+  // Input: keyboard, mouse and touch all trigger a jump.
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') { e.preventDefault(); jump(); }
+  });
+  canvas.addEventListener('pointerdown', e => { e.preventDefault(); jump(); });
+
+  function spawn() {
+    spawnTimer--;
+    if (spawnTimer > 0) return;
+    spawnTimer = 60 + Math.random() * 50;
+    if (Math.random() < 0.6) {
+      // Obstacle: a rock block, sometimes a tall one that needs a full jump.
+      const tall = Math.random() < 0.35;
+      const h = tall ? 90 : 42;
+      obstacles.push({ x: W + 20, y: GROUND + 0 - h + 52, w: 34, h, tall });
+    } else {
+      // Coin row floating above the path.
+      const y = GROUND - 90 - Math.random() * 60;
+      for (let i = 0; i < 3; i++) coins.push({ x: W + 20 + i * 32, y, r: 9, got: false });
+    }
+  }
+
+  function aabb(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function update() {
+    frame++;
+    speed = 5 + Math.min(score / 300, 6);
+
+    // Hero physics
+    hero.vy += GRAVITY;
+    hero.y += hero.vy;
+    if (hero.y >= GROUND) { hero.y = GROUND; hero.vy = 0; hero.onGround = true; }
+    hero.runT += hero.onGround ? speed * 0.05 : 0;
+    const heroBox = { x: hero.x, y: hero.y - hero.h, w: hero.w, h: hero.h };
+
+    spawn();
+
+    for (const o of obstacles) o.x -= speed;
+    for (const c of coins) c.x -= speed;
+
+    obstacles = obstacles.filter(o => o.x + o.w > -10);
+    coins = coins.filter(c => c.x > -20);
+
+    for (const o of obstacles) {
+      const box = { x: o.x, y: o.y, w: o.w, h: o.h };
+      if (aabb(heroBox, box)) {
+        state = 'over';
+        best = Math.max(best, Math.floor(score));
+        try { localStorage.setItem('archHeroBest', best); } catch (_) {}
+        burst(hero.x + hero.w / 2, hero.y - hero.h / 2, '#ef476f', 30);
+        return;
+      }
+    }
+
+    for (const c of coins) {
+      if (c.got) continue;
+      const dx = c.x - (hero.x + hero.w / 2);
+      const dy = c.y - (hero.y - hero.h / 2);
+      if (dx * dx + dy * dy < (c.r + 22) * (c.r + 22)) {
+        c.got = true;
+        score += 10;
+        burst(c.x, c.y, '#ffd166', 10);
+      }
+    }
+    coins = coins.filter(c => !c.got);
+
+    score += speed * 0.02;
+
+    for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.2; p.life--; }
+    particles = particles.filter(p => p.life > 0);
+  }
+
+  // ---------- Drawing ----------
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#1b263b');
+    g.addColorStop(1, '#415a77');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // Parallax hills
+    ctx.fillStyle = '#2b4162';
+    const off = (frame * 0.5) % W;
+    for (let i = -1; i < 3; i++) {
+      const x = i * W - off;
+      ctx.beginPath();
+      ctx.moveTo(x, GROUND + 52);
+      ctx.quadraticCurveTo(x + W / 4, GROUND - 120, x + W / 2, GROUND + 52);
+      ctx.quadraticCurveTo(x + 3 * W / 4, GROUND - 90, x + W, GROUND + 52);
+      ctx.fill();
+    }
+
+    // Ground
+    ctx.fillStyle = '#3a6b35';
+    ctx.fillRect(0, GROUND + 52, W, H - GROUND - 52);
+    ctx.fillStyle = '#4f8f45';
+    ctx.fillRect(0, GROUND + 52, W, 8);
+  }
+
+  function drawHero() {
+    const x = hero.x, y = hero.y;
+    const bob = hero.onGround ? Math.sin(hero.runT) * 2 : 0;
+    const legSwing = hero.onGround ? Math.sin(hero.runT) * 6 : -4;
+
+    // Legs
+    ctx.strokeStyle = '#1d3557';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 12, y - 18 + bob); ctx.lineTo(x + 12 - legSwing, y);
+    ctx.moveTo(x + 24, y - 18 + bob); ctx.lineTo(x + 24 + legSwing, y);
+    ctx.stroke();
+
+    // Body (tunic)
+    ctx.fillStyle = '#e63946';
+    ctx.beginPath();
+    ctx.roundRect(x + 4, y - 40 + bob, 28, 26, 8);
+    ctx.fill();
+
+    // Cape
+    ctx.fillStyle = '#457b9d';
+    ctx.beginPath();
+    ctx.moveTo(x + 6, y - 38 + bob);
+    ctx.lineTo(x - 10 - legSwing * 0.3, y - 22 + bob);
+    ctx.lineTo(x + 6, y - 20 + bob);
+    ctx.fill();
+
+    // Head
+    ctx.fillStyle = '#f1c27d';
+    ctx.beginPath();
+    ctx.arc(x + 18, y - 50 + bob, 11, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Helmet crest and eye
+    ctx.fillStyle = '#f9c74f';
+    ctx.beginPath();
+    ctx.moveTo(x + 7, y - 56 + bob);
+    ctx.lineTo(x + 18, y - 70 + bob);
+    ctx.lineTo(x + 29, y - 56 + bob);
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.beginPath();
+    ctx.arc(x + 22, y - 50 + bob, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawObstacles() {
+    for (const o of obstacles) {
+      ctx.fillStyle = o.tall ? '#6d597a' : '#8d99ae';
+      ctx.beginPath();
+      ctx.roundRect(o.x, o.y, o.w, o.h, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  function drawCoins() {
+    for (const c of coins) {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f4a261';
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.r * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life / 40);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x, p.y, 4, 4);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHUD() {
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 28px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('Score ' + Math.floor(score), 16, 40);
+    ctx.textAlign = 'right';
+    ctx.fillText('Best ' + best, W - 16, 40);
+  }
+
+  function drawCenteredText(lines) {
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0, H / 2 - 120, W, 240);
+    ctx.textAlign = 'center';
+    lines.forEach(([text, size, y, color]) => {
+      ctx.fillStyle = color || '#fff';
+      ctx.font = `bold ${size}px system-ui, sans-serif`;
+      ctx.fillText(text, W / 2, y);
+    });
+  }
+
+  function render() {
+    drawBackground();
+    drawCoins();
+    drawObstacles();
+    drawHero();
+    drawParticles();
+    drawHUD();
+
+    if (state === 'title') {
+      drawCenteredText([
+        ['ARCH HERO', 48, H / 2 - 30, '#ffd166'],
+        ['Tap, click or press Space to jump', 20, H / 2 + 20],
+        ['Collect coins, avoid the blocks', 18, H / 2 + 50, '#cfd8dc'],
+        ['Tap to start', 24, H / 2 + 95, '#fff']
+      ]);
+    } else if (state === 'over') {
+      drawCenteredText([
+        ['Game Over', 44, H / 2 - 30, '#ef476f'],
+        ['Score ' + Math.floor(score), 26, H / 2 + 15],
+        ['Best ' + best, 22, H / 2 + 50, '#ffd166'],
+        ['Tap to play again', 22, H / 2 + 95, '#fff']
+      ]);
+    }
+  }
+
+  function loop() {
+    if (state === 'play') update();
+    else { frame++; for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.2; p.life--; } particles = particles.filter(p => p.life > 0); }
+    ctx.clearRect(0, 0, W, H);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  loop();
+})();
+</script>
+</body>
+</html>
